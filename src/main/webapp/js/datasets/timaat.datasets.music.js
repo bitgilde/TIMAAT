@@ -687,9 +687,9 @@
 					return false;
 				if (title != '' && languageId != null) {
 					var titlesInForm = $('#musicFormTitles').serializeArray();
-					// console.log("TCL: titlesInForm", titlesInForm);
+
 					var numberOfTitleElements = 2;
-					var indexName = titlesInForm[titlesInForm.length-numberOfTitleElements-1].name; // find last used indexed name
+					var indexName = titlesInForm[titlesInForm.length-numberOfTitleElements].name; // find last used indexed name
 					var indexString = indexName.substring(indexName.lastIndexOf("[") + 1, indexName.lastIndexOf("]"));
 					var i = Number(indexString)+1;
           // console.log("i", i);
@@ -3923,7 +3923,7 @@
 							length : data.length,
 							orderby: data.columns[data.order[0].column].name,
 							dir    : data.order[0].dir,
-                            musicTypeId : 1
+                            musicTypeIds : 1
 						}
 						if ( data.search && data.search.value && data.search.value.length > 0 )
 							serverData.search = data.search.value;
@@ -4060,7 +4060,7 @@
 							length : data.length,
 							orderby: data.columns[data.order[0].column].name,
 							dir    : data.order[0].dir,
-                            musicTypeId: 2
+                            musicTypeIds: 2
 						}
 						if ( data.search && data.search.value && data.search.value.length > 0 )
 							serverData.search = data.search.value;

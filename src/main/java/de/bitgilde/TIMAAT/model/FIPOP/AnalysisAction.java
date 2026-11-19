@@ -1,11 +1,8 @@
 package de.bitgilde.TIMAAT.model.FIPOP;
 
-import java.io.Serializable;
-import java.util.List;
-
 import com.fasterxml.jackson.annotation.JsonBackReference;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonProperty;
-
 import jakarta.persistence.CascadeType;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
@@ -20,6 +17,9 @@ import jakarta.persistence.NamedQuery;
 import jakarta.persistence.OneToMany;
 import jakarta.persistence.Table;
 import jakarta.persistence.Transient;
+
+import java.io.Serializable;
+import java.util.List;
 
 /*
  Licensed under the Apache License, Version 2.0 (the "License");
@@ -43,7 +43,7 @@ import jakarta.persistence.Transient;
 @Entity
 @Table(name="analysis_action")
 @NamedQuery(name="AnalysisAction.findAll", query="SELECT a FROM AnalysisAction a")
-public class AnalysisAction implements Serializable {
+public class AnalysisAction implements Serializable, SegmentStructureEntity {
 	private static final long serialVersionUID = 1L;
 
 	@Id
@@ -114,19 +114,33 @@ public class AnalysisAction implements Serializable {
 		return this.startTime;
 	}
 
-	public void setStartTime(long startTime) {
+  @JsonIgnore
+  @Override
+  public String getName() {
+    return analysisActionTranslations.get(0).getName();
+  }
+
+  public void setStartTime(long startTime) {
 		this.startTime = startTime;
 	}
 
+  @Override
 	public List<Category> getCategories() {
 		return this.categories;
 	}
-
+  @Override
 	public void setCategories(List<Category> categories) {
 		this.categories = categories;
 	}
 
-	public AnalysisScene getAnalysisScene() {
+
+  @JsonIgnore
+  @Override
+  public MediumAnalysisList getMediumAnalysisList() {
+    return getAnalysisScene().getAnalysisSegment().getMediumAnalysisList();
+  }
+
+  public AnalysisScene getAnalysisScene() {
 		return this.analysisScene;
 	}
 

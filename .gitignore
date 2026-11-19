@@ -9,4 +9,8 @@ test_output
 .classpath
 *.bak
 .vscode/
+.idea/
 .project
+CLAUDE.local.md
+/docker/compose/.env
+/docker/compose/certs/

@@ -10,8 +10,6 @@ import de.bitgilde.TIMAAT.model.FIPOP.Annotation;
 import de.bitgilde.TIMAAT.model.FIPOP.AnnotationHasMusic;
 import de.bitgilde.TIMAAT.model.FIPOP.AnnotationHasMusicTranslationArea;
 import de.bitgilde.TIMAAT.model.FIPOP.Category;
-import de.bitgilde.TIMAAT.model.FIPOP.CategorySet;
-import de.bitgilde.TIMAAT.model.FIPOP.CategorySetHasCategory;
 import de.bitgilde.TIMAAT.model.FIPOP.Event;
 import de.bitgilde.TIMAAT.model.FIPOP.MediumAnalysisList;
 import de.bitgilde.TIMAAT.model.FIPOP.Tag;
@@ -22,19 +20,22 @@ import de.bitgilde.TIMAAT.processing.video.FfmpegVideoEngine;
 import de.bitgilde.TIMAAT.processing.video.exception.VideoEngineException;
 import de.bitgilde.TIMAAT.rest.Secured;
 import de.bitgilde.TIMAAT.rest.filter.AuthenticationFilter;
+import de.bitgilde.TIMAAT.rest.model.CountResult;
+import de.bitgilde.TIMAAT.rest.model.annotation.AnnotationListingQueryParameter;
 import de.bitgilde.TIMAAT.rest.model.annotation.CreateAnnotationPayload;
 import de.bitgilde.TIMAAT.rest.model.annotation.UpdateAnnotationPayload;
 import de.bitgilde.TIMAAT.rest.model.annotation.UpdateAnnotationThumbnailPayload;
-import de.bitgilde.TIMAAT.rest.model.annotation.UpdateAssignedCategoriesPayload;
+import de.bitgilde.TIMAAT.rest.model.category.UpdateAssignedCategoriesPayload;
 import de.bitgilde.TIMAAT.rest.model.tags.UpdateAssignedTagsPayload;
 import de.bitgilde.TIMAAT.rest.security.authorization.AnalysisListAuthorizationVerifier;
 import de.bitgilde.TIMAAT.rest.security.authorization.AnnotationAuthorizationVerifier;
 import de.bitgilde.TIMAAT.rest.security.authorization.PermissionType;
 import de.bitgilde.TIMAAT.security.UserLogManager;
-import de.bitgilde.TIMAAT.storage.entity.AnnotationStorage;
-import de.bitgilde.TIMAAT.storage.entity.AnnotationStorage.CreateAnnotation;
-import de.bitgilde.TIMAAT.storage.entity.AnnotationStorage.UpdateAnnotation;
-import de.bitgilde.TIMAAT.storage.entity.AnnotationStorage.UpdateSelectorSvg;
+import de.bitgilde.TIMAAT.storage.api.ReducedEntity;
+import de.bitgilde.TIMAAT.storage.entity.annotation.AnnotationStorage;
+import de.bitgilde.TIMAAT.storage.entity.annotation.AnnotationStorage.CreateAnnotation;
+import de.bitgilde.TIMAAT.storage.entity.annotation.AnnotationStorage.UpdateAnnotation;
+import de.bitgilde.TIMAAT.storage.entity.annotation.AnnotationStorage.UpdateSelectorSvg;
 import de.bitgilde.TIMAAT.storage.file.AnnotationFileStorage;
 import de.bitgilde.TIMAAT.storage.file.TemporaryFileStorage;
 import de.bitgilde.TIMAAT.storage.file.TemporaryFileStorage.TemporaryFile;
@@ -42,8 +43,8 @@ import de.bitgilde.TIMAAT.storage.file.VideoFileStorage;
 import jakarta.inject.Inject;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.EntityTransaction;
-import jakarta.persistence.Query;
 import jakarta.validation.Valid;
+import jakarta.ws.rs.BeanParam;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.DELETE;
 import jakarta.ws.rs.ForbiddenException;
@@ -66,12 +67,12 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Optional;
-import java.util.Set;
 import java.util.logging.Level;
 import java.util.logging.Logger;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /*
  Licensed under the Apache License, Version 2.0 (the "License");
@@ -114,6 +115,36 @@ public class EndpointAnnotation {
   TemporaryFileStorage temporaryFileStorage;
 
   @GET
+  @Produces
+  @Path("list")
+  @Secured
+  public DataTableInfo<Annotation> getAnnotationList(@BeanParam @Valid AnnotationListingQueryParameter annotationListingQueryParameter) {
+    UserAccount userAccount = (UserAccount) containerRequestContext.getProperty(
+            AuthenticationFilter.USER_ACCOUNT_PROPERTY_NAME);
+    int draw = annotationListingQueryParameter.getDraw().orElse(0);
+
+    List<Annotation> matchingAnnotations = annotationStorage.getEntriesAsStream(annotationListingQueryParameter,
+            annotationListingQueryParameter, annotationListingQueryParameter, userAccount).collect(Collectors.toList());
+    long totalAnnotationsCount = annotationStorage.getNumberOfTotalEntriesRespectingAuthorization(userAccount);
+    long filteredAnnotationsCount = annotationStorage.getNumberOfMatchingEntriesRespectingAuthorization(
+            annotationListingQueryParameter, userAccount);
+
+    return new DataTableInfo<>(draw, totalAnnotationsCount, filteredAnnotationsCount, matchingAnnotations);
+  }
+
+  @GET
+  @Produces
+  @Path("count")
+  public CountResult getCountOfAnnotations(@BeanParam @Valid AnnotationListingQueryParameter annotationListingQueryParameter) {
+    UserAccount userAccount = (UserAccount) containerRequestContext.getProperty(
+            AuthenticationFilter.USER_ACCOUNT_PROPERTY_NAME);
+    long filteredAnnotationsCount = annotationStorage.getNumberOfMatchingEntriesRespectingAuthorization(
+            annotationListingQueryParameter, userAccount);
+
+    return new CountResult(filteredAnnotationsCount);
+  }
+
+  @GET
   @Produces(MediaType.APPLICATION_JSON)
   @Path("{id}")
   @Secured
@@ -127,6 +158,15 @@ public class EndpointAnnotation {
 
     return Response.ok().entity(annotation).build();
   }
+
+  @GET
+  @Produces(MediaType.APPLICATION_JSON)
+  @Path("{id}/analysis-list")
+  @Secured
+  public MediumAnalysisList getMediumAnalysisListOfAnnotation(@PathParam("id") int id) {
+    return annotationStorage.getMediumAnalysisListOfAnnotation(id);
+  }
+
 
   @POST
   @Produces(MediaType.APPLICATION_JSON)
@@ -608,60 +648,19 @@ public class EndpointAnnotation {
   @Produces(MediaType.APPLICATION_JSON)
   @Secured
   @Path("{id}/category/selectList")
-  public Response getCategorySelectList(@PathParam("id") Integer id, @QueryParam("start") Integer start, @QueryParam("length") Integer length, @QueryParam("orderby") String orderby, @QueryParam("dir") String direction, @QueryParam("search") String search) {
-    // System.out.println("EndpointAnnotation: getCategorySelectList - Id: "+ id);
+  public List<SelectElement<Integer>> getCategorySelectList(@PathParam("id") Integer id, @QueryParam("start") Integer start, @QueryParam("length") Integer length, @QueryParam("search") String search) {
+    Stream<ReducedEntity<Integer>> assignableCategoryStream = annotationStorage.getAssignableCategoriesOfAnnotation(id,
+            search);
 
-    EntityManager entityManager = TIMAATApp.emf.createEntityManager();
-    Annotation annotation = entityManager.find(Annotation.class, id);
-    MediumAnalysisList mediumAnalysisList = annotation.getMediumAnalysisList();
-    List<CategorySet> categorySetList = mediumAnalysisList.getCategorySets();
-    List<Category> categoryList = new ArrayList<>();
-    // List<Category> annotationCategories = annotation.getCategories();
-    List<SelectElement> categorySelectList = new ArrayList<>();
-
-    for (CategorySet categorySet : categorySetList) {
-      Set<CategorySetHasCategory> cshc = categorySet.getCategorySetHasCategories();
-      Iterator<CategorySetHasCategory> itr = cshc.iterator();
-      while (itr.hasNext()) {
-        // categorySelectList.add(new SelectElement<Integer>(itr.next().getCategory().getId(), itr.next().getCategory().getName()));
-        categoryList.add(itr.next().getCategory());
-      }
+    if (start != null) {
+      assignableCategoryStream = assignableCategoryStream.skip(start);
     }
-    // for (Category category : categoryList) {
-    // 	categorySelectList.add(new SelectElement<Integer>(category.getId(), category.getName()))
-    // }
-
-    // search
-    Query query;
-    String sql;
-    if (search != null && search.length() > 0) {
-      // find all matching names
-      sql = "SELECT c FROM Category c WHERE lower(c.name) LIKE lower(concat('%', :name,'%')) ORDER BY c.name ASC";
-      query = entityManager.createQuery(sql).setParameter("name", search);
-      // find all categories belonging to those names
-      if (start != null && start > 0) {
-        query.setFirstResult(start);
-      }
-      if (length != null && length > 0) {
-        query.setMaxResults(length);
-      }
-      List<Category> searchCategoryList = castList(Category.class, query.getResultList());
-      for (Category category : searchCategoryList) {
-        if (categoryList.contains(category)) {
-          categorySelectList.add(new SelectElement<Integer>(category.getId(), category.getName()));
-        }
-      }
-    }
-    else {
-      Collections.sort(categoryList, (Comparator<Category>) (Category c1, Category c2) -> c1.getName().toLowerCase()
-                                                                                            .compareTo(c2.getName()
-                                                                                                         .toLowerCase()));
-      for (Category category : categoryList) {
-        categorySelectList.add(new SelectElement<Integer>(category.getId(), category.getName()));
-      }
+    if (length != null) {
+      assignableCategoryStream = assignableCategoryStream.limit(length);
     }
 
-    return Response.ok().entity(categorySelectList).build();
+    return assignableCategoryStream.map(
+            reducedEntity -> new SelectElement<>(reducedEntity.id(), reducedEntity.description())).toList();
   }
 
   @GET
@@ -690,8 +689,7 @@ public class EndpointAnnotation {
     UserAccount userAccount = (UserAccount) containerRequestContext.getProperty(
             AuthenticationFilter.USER_ACCOUNT_PROPERTY_NAME);
 
-    UpdateSelectorSvg updateSelectorSvg = new UpdateSelectorSvg(
-            createAnnotationPayload.getSelectorSvg().getColorHex(),
+    UpdateSelectorSvg updateSelectorSvg = new UpdateSelectorSvg(createAnnotationPayload.getSelectorSvg().getColorHex(),
             createAnnotationPayload.getSelectorSvg().getOpacity(),
             createAnnotationPayload.getSelectorSvg().getStrokeWidth(),
             createAnnotationPayload.getSelectorSvg().getSvgData());
@@ -704,7 +702,7 @@ public class EndpointAnnotation {
     Annotation createdAnnotation = annotationStorage.createAnnotation(createAnnotation, userAccount);
     int annotationThumbnailPosition = createAnnotationPayload.getThumbnailPositionMs() != null ? createAnnotationPayload.getThumbnailPositionMs() : createAnnotationPayload.getStartTime();
 
-    if(updateAnnotationThumbnail(createdAnnotation, annotationThumbnailPosition, userAccount).isPresent()){
+    if (updateAnnotationThumbnail(createdAnnotation, annotationThumbnailPosition, userAccount).isPresent()) {
       createdAnnotation.setThumbnailPositionMs(annotationThumbnailPosition);
     }
 
@@ -721,14 +719,19 @@ public class EndpointAnnotation {
 
     if (thumbnailFilePath.isPresent()) {
       return Response.ok(thumbnailFilePath.get().toFile()).build();
-    }else {
+    }
+    else {
       Annotation annotation = annotationStorage.getAnnotationById(annotationId);
 
-      if(annotation.getThumbnailPositionMs() != null){
-        logger.log(Level.WARNING, "Could not find thumbnail for annotation with id {0} which should be present. Creating new one.", annotationId);
-        Optional<java.nio.file.Path> originalVideoFilePath = videoFileStorage.getPathToOriginalFile(annotation.getMediumId());
+      if (annotation.getThumbnailPositionMs() != null) {
+        logger.log(Level.WARNING,
+                "Could not find thumbnail for annotation with id {0} which should be present. Creating new one.",
+                annotationId);
+        Optional<java.nio.file.Path> originalVideoFilePath = videoFileStorage.getPathToOriginalFile(
+                annotation.getMediumId());
         if (originalVideoFilePath.isPresent()) {
-          java.nio.file.Path createdThumbnailPath = createThumbnailForAnnotation(annotationId, originalVideoFilePath.get(), annotation.getThumbnailPositionMs());
+          java.nio.file.Path createdThumbnailPath = createThumbnailForAnnotation(annotationId,
+                  originalVideoFilePath.get(), annotation.getThumbnailPositionMs());
           return Response.ok(createdThumbnailPath.toFile()).build();
         }
       }
@@ -759,10 +762,12 @@ public class EndpointAnnotation {
   }
 
   private Optional<java.nio.file.Path> updateAnnotationThumbnail(Annotation annotation, int thumbnailPositionMs, UserAccount userAccount) throws VideoEngineException, IOException {
-    Optional<java.nio.file.Path> originalVideoFilePathOptional = videoFileStorage.getPathToOriginalFile(annotation.getMediumId());
+    Optional<java.nio.file.Path> originalVideoFilePathOptional = videoFileStorage.getPathToOriginalFile(
+            annotation.getMediumId());
     if (originalVideoFilePathOptional.isPresent()) {
       annotationStorage.updateThumbnailPositionMs(annotation.getId(), thumbnailPositionMs, userAccount);
-      return Optional.of(createThumbnailForAnnotation(annotation.getId(), originalVideoFilePathOptional.get(), thumbnailPositionMs));
+      return Optional.of(createThumbnailForAnnotation(annotation.getId(), originalVideoFilePathOptional.get(),
+              thumbnailPositionMs));
     }
 
     return Optional.empty();
@@ -801,8 +806,7 @@ public class EndpointAnnotation {
     UserAccount userAccount = (UserAccount) containerRequestContext.getProperty(
             AuthenticationFilter.USER_ACCOUNT_PROPERTY_NAME);
 
-    UpdateSelectorSvg updateSelectorSvg = new UpdateSelectorSvg(
-            updateAnnotationPayload.getSelectorSvg().getColorHex(),
+    UpdateSelectorSvg updateSelectorSvg = new UpdateSelectorSvg(updateAnnotationPayload.getSelectorSvg().getColorHex(),
             updateAnnotationPayload.getSelectorSvg().getOpacity(),
             updateAnnotationPayload.getSelectorSvg().getStrokeWidth(),
             updateAnnotationPayload.getSelectorSvg().getSvgData());

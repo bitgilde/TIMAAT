@@ -46,6 +46,7 @@ import de.bitgilde.TIMAAT.model.TimeRange;
 import de.bitgilde.TIMAAT.rest.Secured;
 import de.bitgilde.TIMAAT.rest.filter.AuthenticationFilter;
 import de.bitgilde.TIMAAT.rest.model.music.CreateUpdateMusicPayload;
+import de.bitgilde.TIMAAT.rest.model.music.MusicListingQueryParameter;
 import de.bitgilde.TIMAAT.rest.model.music.UpdateMediumHasMusicListPayload;
 import de.bitgilde.TIMAAT.rest.model.music.UpdateMediumHasMusicListPayload.MediumHasMusicListEntry;
 import de.bitgilde.TIMAAT.rest.model.music.UpdateMusicCategoriesPayload;
@@ -53,7 +54,10 @@ import de.bitgilde.TIMAAT.rest.model.music.UpdateMusicCategorySetsPayload;
 import de.bitgilde.TIMAAT.rest.model.music.UpdateMusicTranslationListPayload;
 import de.bitgilde.TIMAAT.rest.model.tags.UpdateAssignedTagsPayload;
 import de.bitgilde.TIMAAT.security.UserLogManager;
-import de.bitgilde.TIMAAT.storage.entity.MusicStorage;
+import de.bitgilde.TIMAAT.storage.api.PagingParameter;
+import de.bitgilde.TIMAAT.storage.api.SortingParameter;
+import de.bitgilde.TIMAAT.storage.entity.music.MusicStorage;
+import de.bitgilde.TIMAAT.storage.entity.music.api.MusicFilterCriteria;
 import jakarta.inject.Inject;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.EntityTransaction;
@@ -61,6 +65,7 @@ import jakarta.persistence.NoResultException;
 import jakarta.persistence.Query;
 import jakarta.servlet.ServletContext;
 import jakarta.validation.Valid;
+import jakarta.ws.rs.BeanParam;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.DELETE;
 import jakarta.ws.rs.GET;
@@ -92,6 +97,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /*
  Licensed under the Apache License, Version 2.0 (the "License");
@@ -193,93 +199,22 @@ public class EndpointMusic {
   @Produces(MediaType.APPLICATION_JSON)
   @Secured
   @Path("list")
-  public Response getMusicList(@QueryParam("draw") Integer draw, @QueryParam("start") Integer start, @QueryParam("length") Integer length, @QueryParam("orderby") String orderby, @QueryParam("dir") String direction, @QueryParam("exclude_annotation") Integer excludedAnnotationId, @QueryParam("search") String search, @QueryParam("musicTypeId") Integer musicTypeId, @Context HttpHeaders httpHeaders) {
-    // System.out.println("EndpointMusic: getMusicList: draw: "+draw+" start: "+start+" length: "+length+" orderby: "+orderby+" dir: "+direction+" search: "+search);
-    String authToken = httpHeaders.getHeaderString("Authorization").substring(7);
-    int userId = 0;
-    if (AuthenticationFilter.isTokenValid(authToken)) {
-      userId = AuthenticationFilter.getTokenClaimUserId(authToken);
-    }
-    else {
-      return Response.status(Status.UNAUTHORIZED).build();
-    }
+  public DataTableInfo<Music> getMusicList(@BeanParam MusicListingQueryParameter queryParameter) {
+    UserAccount userAccount = (UserAccount) containerRequestContext.getProperty(
+            AuthenticationFilter.USER_ACCOUNT_PROPERTY_NAME);
+    int draw = queryParameter.getDraw().orElse(0);
 
-    if (draw == null) {
-      draw = 0;
-    }
+    List<Music> matchingMusic = musicStorage.getEntriesAsStream(queryParameter, queryParameter, queryParameter,
+            userAccount).collect(Collectors.toList());
+    long totalMusicEntries = musicStorage.getNumberOfTotalEntriesRespectingAuthorization(userAccount);
+    long filteredMusicEntries = musicStorage.getNumberOfMatchingEntriesRespectingAuthorization(queryParameter,
+            userAccount);
 
-    // sanitize user input
-    if (direction != null && direction.equalsIgnoreCase("desc")) {
-      direction = "DESC";
-    }
-    else {
-      direction = "ASC";
-    }
-    String column = "m.id";
-    if (orderby != null) {
-      if (orderby.equalsIgnoreCase("title")) {
-        column = "m.displayTitle.name";
-      }
-    }
-
-    EntityManager entityManager = TIMAATApp.emf.createEntityManager();
-    // calculate total # of records
-    Query countQuery = entityManager.createQuery("SELECT COUNT(m) FROM Music m");
-    long recordsTotal = (long) countQuery.getSingleResult();
-    long recordsFiltered = recordsTotal;
-
-    // search
-    Query query;
-    String sql;
-    List<Music> musicList = new ArrayList<>();
-    if ((search != null && !search.isEmpty()) || excludedAnnotationId != null || musicTypeId != null) {
-      // find all matching titles
-      sql = "SELECT m FROM Music m where (:musicTypeId is null or m.musicType.id = :musicTypeId) and (:excludedAnnotationId is null or m.id not in (select m2.id from Music m2 left join m2.annotationHasMusic annotationHasMusic where annotationHasMusic.annotation.id = :excludedAnnotationId))" + "AND  (:search is null or lower(m.displayTitle.name) LIKE lower(concat('%', :search, '%'))) ORDER BY " + column + " " + direction;
-      query = entityManager.createQuery(sql).setParameter("search", search)
-                           .setParameter("excludedAnnotationId", excludedAnnotationId)
-                           .setParameter("musicTypeId", musicTypeId);
-      musicList = castList(Music.class, query.getResultList());
-      // find all music belonging to those titles
-      if (start != null && start > 0) {
-        query.setFirstResult(start);
-      }
-      if (length != null && length > 0) {
-        query.setMaxResults(length);
-      }
-      if (length == -1) { // display all results
-        length = musicList.size();
-        query.setMaxResults(length);
-      }
-      recordsFiltered = musicList.size();
-      List<Music> filteredMusicList = new ArrayList<>();
-      int i = start;
-      int end;
-      if ((recordsFiltered - start) < length) {
-        end = (int) recordsFiltered;
-      }
-      else {
-        end = start + length;
-      }
-      for (; i < end; i++) {
-        filteredMusicList.add(musicList.get(i));
-      }
-      filterAnnotationReferencesByPermission(userId, filteredMusicList);
-      return Response.ok().entity(new DataTableInfo(draw, recordsTotal, recordsFiltered, filteredMusicList)).build();
-    }
-    else {
-      sql = "SELECT m FROM Music m ORDER BY " + column + " " + direction;
-      query = entityManager.createQuery(sql);
-      if (start != null && start > 0) {
-        query.setFirstResult(start);
-      }
-      if (length != null && length > 0) {
-        query.setMaxResults(length);
-      }
-      musicList = castList(Music.class, query.getResultList());
-    }
-
-    filterAnnotationReferencesByPermission(userId, musicList);
-    return Response.ok().entity(new DataTableInfo(draw, recordsTotal, recordsFiltered, musicList)).build();
+    /**
+     * TODO: This one can be removed when directly filter on storage layer
+     */
+    filterAnnotationReferencesByPermission(userAccount.getId(), matchingMusic);
+    return new DataTableInfo<>(draw, totalMusicEntries, filteredMusicEntries, matchingMusic);
   }
 
   @GET
@@ -287,8 +222,13 @@ public class EndpointMusic {
   @Secured
   @Path("selectList")
   public List<SelectElement<Integer>> getMusicSelectList(@QueryParam("search") String searchText) {
-    return musicStorage.getMusicEntries(searchText).map(currentMusic -> new SelectElement<>(currentMusic.getId(),
-            currentMusic.getDisplayTitle().getName())).collect(Collectors.toList());
+    UserAccount userAccount = (UserAccount) containerRequestContext.getProperty(
+            AuthenticationFilter.USER_ACCOUNT_PROPERTY_NAME);
+    MusicFilterCriteria filterCriteria = new MusicFilterCriteria.Builder().musicNameSearch(searchText).build();
+    return musicStorage.getEntriesAsStream(filterCriteria, PagingParameter.NO_PAGING,
+                               SortingParameter.defaultSortOrder(), userAccount)
+                       .map(currentMusic -> new SelectElement<>(currentMusic.getId(),
+                               currentMusic.getDisplayTitle().getName())).collect(Collectors.toList());
   }
 
   @GET
@@ -544,51 +484,40 @@ public class EndpointMusic {
   @Produces(MediaType.APPLICATION_JSON)
   @Secured
   @Path("{id}/category/selectList")
-  public Response getCategorySelectList(@PathParam("id") Integer id, @QueryParam("start") Integer start, @QueryParam("length") Integer length, @QueryParam("orderby") String orderby, @QueryParam("dir") String direction, @QueryParam("search") String search) {
-    // System.out.println("EndpointMusic: getCategorySelectList - Id: "+ id);
-
+  public List<SelectElement<Integer>> getCategorySelectList(@PathParam("id") Integer id, @QueryParam("start") Integer start, @QueryParam("length") Integer length, @QueryParam("search") String search) {
     EntityManager entityManager = TIMAATApp.emf.createEntityManager();
-    Music music = entityManager.find(Music.class, id);
-    List<CategorySet> categorySetList = music.getCategorySets();
-    List<Category> categoryList = new ArrayList<>();
-    List<SelectElement> categorySelectList = new ArrayList<>();
+    boolean hasCategorySets = (long) entityManager.createNativeQuery(
+                                                          "select count(1) from music_has_category_set mc where mc.music_id = ?").setParameter(1, id)
+                                                  .getSingleResult() > 0;
+    String likeName = search == null ? "" : search;
 
-    for (CategorySet categorySet : categorySetList) {
-      Set<CategorySetHasCategory> cshc = categorySet.getCategorySetHasCategories();
-      Iterator<CategorySetHasCategory> itr = cshc.iterator();
-      while (itr.hasNext()) {
-        categoryList.add(itr.next().getCategory());
-      }
-    }
-
-    // search
     Query query;
-    String sql;
-    if (search != null && search.length() > 0) {
-      // find all matching names
-      sql = "SELECT c FROM Category c WHERE lower(c.name) LIKE lower(concat('%', :name,'%')) ORDER BY c.name ASC";
-      query = entityManager.createQuery(sql).setParameter("name", search);
-      // find all categories belonging to those names
-      if (start != null && start > 0) {
-        query.setFirstResult(start);
-      }
-      if (length != null && length > 0) {
-        query.setMaxResults(length);
-      }
-      List<Category> searchCategoryList = castList(Category.class, query.getResultList());
-      for (Category category : searchCategoryList) {
-        if (categoryList.contains(category)) {
-          categorySelectList.add(new SelectElement<Integer>(category.getId(), category.getName()));
-        }
-      }
+    if (hasCategorySets) {
+      String sql = """
+              select distinct c.id, c.name from category c
+              join category_set_has_category cs on c.id = cs.category_id
+              where lower(c.name) like lower(concat('%', ?,'%'))
+              and cs.category_set_id in (
+                  select mhcs.category_set_id from music_has_category_set mhcs
+                  where mhcs.music_id = ?)
+              order by c.name asc
+              """;
+      query = entityManager.createNativeQuery(sql).setParameter(1, likeName).setParameter(2, id);
     }
     else {
-      for (Category category : categoryList) {
-        categorySelectList.add(new SelectElement<Integer>(category.getId(), category.getName()));
-      }
+      String sql = "select c.id, c.name from category c where lower(c.name) like lower(concat('%', ?,'%')) order by c.name asc";
+      query = entityManager.createNativeQuery(sql).setParameter(1, likeName);
     }
 
-    return Response.ok().entity(categorySelectList).build();
+    if (start != null && start > 0) {
+      query.setFirstResult(start);
+    }
+    if (length != null && length > 0) {
+      query.setMaxResults(length);
+    }
+
+    @SuppressWarnings("unchecked") Stream<Object[]> stream = (Stream<Object[]>) (Stream<?>) query.getResultStream();
+    return stream.map(fields -> new SelectElement<>(((Number) fields[0]).intValue(), (String) fields[1])).toList();
   }
 
   @GET
@@ -907,6 +836,15 @@ public class EndpointMusic {
   @Secured
   public List<CategorySet> updateMusicCategorySets(@PathParam("musicId") int musicId, UpdateMusicCategorySetsPayload updateMusicCategorySetsPayload) throws DbTransactionExecutionException {
     return musicStorage.updateCategorySetsOfMusic(musicId, updateMusicCategorySetsPayload.getCategorySetIds());
+  }
+
+  @POST
+  @Produces(MediaType.APPLICATION_JSON)
+  @Consumes(MediaType.APPLICATION_JSON)
+  @Path("{musicId}/categorySets/preview-removed-categories")
+  public List<Category> getRemovedCategoriesAfterCategorySetChange(@PathParam("musicId") int musicId, UpdateMusicCategorySetsPayload updateMusicCategorySetsPayload) throws DbTransactionExecutionException {
+    return musicStorage.getRemovedCategoriesAfterCategorySetChange(musicId,
+            updateMusicCategorySetsPayload.getCategorySetIds());
   }
 
   @PUT
